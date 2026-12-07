@@ -1,344 +1,442 @@
 # QueueFlow AI
 
-QueueFlow AI is a competition-ready smart queue management MVP for service offices. The current build includes a FastAPI backend, a prediction-based queue engine with an explainable machine-learning service-time model, an officer admin dashboard with a live activity feed and an on-time SLA summary, an analytics insights page, citizen booking and token status pages with token cancellation and browser notifications, a printable ticket receipt, and a public display screen for counters or lobby projectors.
+**Predictive queue management for service offices.**
 
-## Working URLs
+QueueFlow AI helps service centres manage walk-in queues with live token tracking, counter operations, and explainable service-time estimates. Citizens can book a token and follow their place in the queue; staff can manage counters and respond to delays; public displays keep waiting areas informed.
 
-```text
-Backend API:        http://127.0.0.1:8000
-API docs:           http://127.0.0.1:8000/docs
-Citizen booking:    http://127.0.0.1:5173/book
-Check status:       http://127.0.0.1:5173/track
-Token status:       http://127.0.0.1:5173/token/A-021
-Admin dashboard:    http://127.0.0.1:5173/admin
-Analytics insights: http://127.0.0.1:5173/analytics
-Public display:     http://127.0.0.1:5173/display
-Kiosk display:      http://127.0.0.1:5173/display?kiosk=true
-```
+> **Project status:** Demonstration MVP. This repository contains a FastAPI backend, React frontend, automated tests, and a split Render + Vercel deployment configuration. It is not presented as a fully production-hardened, multi-tenant service.
 
-## Features
+<p align="center">
+  <a href="https://project-0ppn4.vercel.app">Live demo</a>
+  ·
+  <a href="https://queueflow-ai-backend.onrender.com/docs">API documentation</a>
+  ·
+  <a href="https://github.com/thiva2k/QueueFlow-AI">Source code</a>
+</p>
 
-- **Predictive queue engine** — recalculates estimated service time and a recommended arrival time from live queue depth, active counters, and observed delays. When every counter is closed the estimates pause instead of showing stale numbers.
-- **Explainable ML service-time model** — a calibrated model predicts per-token service time and exposes the factors behind each estimate on the admin prediction panel.
-- **Citizen booking + printable ticket** — booking issues a token with a real QR code, a copyable status link, and a boarding-pass-style receipt that prints on its own (the print stylesheet reveals only the ticket).
-- **Token status + cancellation + notifications** — the status page live-polls position and arrival time, lets a citizen cancel a `waiting`/`called` token, and can raise an opt-in browser notification when it is nearly their turn.
-- **Status lookup** — `/track` finds a token by number and keeps a private, no-PII trail of recent tokens on the device (newest-first, max 5).
-- **Admin dashboard** — counter control, a live activity feed of recent queue events, and an on-time **SLA summary** (`good` / `warn` / `behind`) that flags counters running behind.
-- **Analytics insights** — `/analytics` aggregates totals plus hourly, per-service, and per-day breakdowns over a selectable window.
-- **Public display / kiosk** — a lobby board showing now-serving and called counters, next-up tokens, and average wait, with kiosk and mute preferences persisted on the device.
+---
 
-## Project Structure
+## Contents
 
-```text
-backend/   FastAPI API, SQLite models, prediction logic, seed/reset data, tests
-frontend/  React + Vite citizen portal, admin control center, public display, browser smokes
-```
+- [Overview](#overview)
+- [Key capabilities](#key-capabilities)
+- [How prediction works](#how-prediction-works)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Project structure](#project-structure)
+- [Run locally](#run-locally)
+- [Configuration](#configuration)
+- [Tests](#tests)
+- [Deployment](#deployment)
+- [Demo walkthrough](#demo-walkthrough)
+- [Security and data considerations](#security-and-data-considerations)
+- [Current limitations](#current-limitations)
 
-## Backend Setup
+## Overview
 
-The backend pins CPython `3.12.11` via `backend/.python-version`.
+Traditional queue systems often tell a visitor only which token is being served. QueueFlow AI takes a more useful approach: it estimates when a visitor is likely to be served and updates that estimate as queue conditions change.
 
-```powershell
+The system brings three operational views together:
+
+| View | Purpose |
+| --- | --- |
+| **Citizen portal** | Book a token, receive a QR-enabled ticket, and check estimated service and arrival times. |
+| **Staff control centre** | Call and serve tokens, manage counters, monitor delays, and review queue performance. |
+| **Public display** | Show now-serving tokens, called counters, upcoming tokens, and average waiting time. |
+
+The project is designed around a practical service-office workflow and uses synthetic demo data for demonstrations.
+
+## Key capabilities
+
+### Citizen experience
+
+- Book a service token through a browser-based portal.
+- Receive a token number, QR code, shareable status link, estimated service time, and recommended arrival time.
+- Look up a token from the tracking page.
+- Follow changes to queue position and timing through automatic polling.
+- Cancel an eligible waiting or called token.
+- Opt in to browser notifications when the token is approaching its turn.
+- Print a ticket receipt without printing the rest of the page.
+
+### Staff operations
+
+- View queue activity and counter status from an operations dashboard.
+- Call the next waiting token, start service, complete service, or mark a token as missed.
+- Pause and resume counters.
+- Simulate service delays during demonstrations.
+- Review the prediction factors behind an estimated service time.
+- Monitor an on-time SLA summary and identify counters running behind schedule.
+
+### Analytics and public display
+
+- Review queue totals and service activity over a selectable period.
+- Explore hourly, daily, and service-level breakdowns.
+- Display now-serving and called tokens, next-up tokens, and average wait on a lobby screen.
+- Use the public display in kiosk mode.
+
+## How prediction works
+
+QueueFlow AI recalculates estimates when queue state changes. The calculation considers:
+
+1. **Queue position** — tokens ahead in waiting, called, and serving states.
+2. **Counter availability** — the number of active counters processing the queue.
+3. **Service duration** — recent completed service times, or a model-based estimate when there is not yet enough history.
+4. **Live overruns** — active counters that have exceeded their expected service duration.
+
+When completed service history is available, the system uses a recency-weighted estimate based on recent visits. For a cold start, it uses the service-time model, which is trained on synthetic records representing time-of-day and queue-load patterns. The configured service duration remains the fallback if the model is unavailable.
+
+The prediction panel exposes the inputs behind the recommendation rather than presenting an unexplained number. Where sufficient recent history exists, it also estimates a confidence range from observed service-time variation.
+
+The recommended arrival time is normally **15 minutes before** the estimated service time, but it is never pushed into the past. When no counters are active, the system pauses the estimate instead of inventing an arrival time.
+
+These estimates are operational guidance, not guaranteed appointment times. Real-world accuracy will depend on representative service history and local operating conditions.
+
+## Architecture
+
+~~~mermaid
+flowchart TB
+    subgraph Users
+        C[Citizen]
+        S[Staff]
+        D[Public display]
+    end
+
+    subgraph Frontend
+        CP[Booking and token tracking]
+        AD[Staff dashboard and analytics]
+        PD[Public display]
+    end
+
+    API[FastAPI REST API]
+    ROUTES[API routers and validation]
+    PRED[Queue and prediction services]
+    DB[(SQLAlchemy database)]
+
+    C --> CP
+    S --> AD
+    D --> PD
+    CP --> API
+    AD --> API
+    PD --> API
+    API --> ROUTES
+    ROUTES --> PRED
+    ROUTES --> DB
+    PRED --> DB
+~~~
+
+The application is split into two deployable services:
+
+- **Frontend:** React single-page application built with Vite and served as a static site.
+- **Backend:** FastAPI application exposing REST endpoints and persisting application state through SQLAlchemy.
+
+SQLite is the local default. The backend also supports PostgreSQL through the QUEUEFLOW_DATABASE_URL setting.
+
+## Technology stack
+
+| Layer | Technologies |
+| --- | --- |
+| Frontend | React 18, Vite 6, Tailwind CSS 4 |
+| UI and interaction | Framer Motion, Lucide React |
+| Backend | Python 3.12, FastAPI, Uvicorn |
+| Data validation | Pydantic |
+| ORM and persistence | SQLAlchemy, SQLite, PostgreSQL |
+| Prediction | scikit-learn and recent service-duration history |
+| Testing | pytest, HTTPX, Playwright-based browser smoke tests |
+| Deployment | Vercel (frontend), Render (backend) |
+
+## Project structure
+
+~~~text
+QueueFlow-AI/
+├── backend/
+│   ├── app/
+│   │   ├── routers/          # Service, counter, token, and admin endpoints
+│   │   ├── services/         # Queue prediction and supporting services
+│   │   ├── auth.py            # Staff endpoint protection
+│   │   ├── database.py        # SQLAlchemy engine and sessions
+│   │   ├── models.py          # Database models
+│   │   ├── schemas.py         # Pydantic request/response schemas
+│   │   └── main.py            # FastAPI application
+│   ├── tests/                 # API and database tests
+│   ├── .env.example           # Backend configuration template
+│   ├── requirements.txt
+│   └── test_flow.py           # Backend flow smoke test
+├── frontend/
+│   ├── src/
+│   │   ├── components/        # Shared UI components
+│   │   └── pages/             # Citizen, staff, analytics, and display views
+│   ├── .env.example           # Frontend configuration template
+│   ├── package.json
+│   └── vercel.json            # SPA route fallback
+└── render.yaml                # Render Blueprint for the backend
+~~~
+
+## Run locally
+
+### Prerequisites
+
+- Python **3.12.11** (pinned in backend/.python-version)
+- Node.js and npm
+- Git
+
+### 1. Clone the repository
+
+~~~bash
+git clone https://github.com/thiva2k/QueueFlow-AI.git
+cd QueueFlow-AI
+~~~
+
+### 2. Set up the backend
+
+~~~bash
 cd backend
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+~~~
+
+Activate the virtual environment.
+
+**Linux / macOS**
+
+~~~bash
+source .venv/bin/activate
+~~~
+
+**Windows PowerShell**
+
+~~~powershell
+.venv\Scripts\Activate.ps1
+~~~
+
+Install dependencies:
+
+~~~bash
 python -m pip install -r requirements.txt
+~~~
+
+Create the local environment file.
+
+**Linux / macOS**
+
+~~~bash
+cp .env.example .env
+~~~
+
+**Windows PowerShell**
+
+~~~powershell
+Copy-Item .env.example .env
+~~~
+
+Seed the demo data and start the API:
+
+~~~bash
 python -m app.seed
 uvicorn app.main:app --reload
-```
+~~~
 
-## Frontend Setup
+The API is available at:
 
-```powershell
+- API base: http://127.0.0.1:8000
+- Interactive API docs: http://127.0.0.1:8000/docs
+- Health check: http://127.0.0.1:8000/health
+
+### 3. Set up the frontend
+
+Open a second terminal from the repository root:
+
+~~~bash
 cd frontend
-npm.cmd install
-npm.cmd run dev
-```
+npm install
+~~~
 
-Open `http://127.0.0.1:5173/book`.
+Create the local frontend environment file.
 
-## Split Deployment: Render Backend + Vercel Frontend
+**Linux / macOS**
 
-QueueFlow AI is deployment-ready as two separate services:
+~~~bash
+cp .env.example .env
+~~~
 
-- Backend: FastAPI web service on Render
-- Frontend: React/Vite static app on Vercel
+**Windows PowerShell**
 
-Do not deploy the backend inside Vercel for this MVP. Vercel should host only the `frontend` app, and Render should host only the `backend` API.
+~~~powershell
+Copy-Item .env.example .env
+~~~
 
-### Live Demo Deployment
+The example file points the frontend to the local API:
 
-```text
-Frontend:      https://project-0ppn4.vercel.app
-Citizen:       https://project-0ppn4.vercel.app/book
-Admin:         https://project-0ppn4.vercel.app/admin
-Public display:https://project-0ppn4.vercel.app/display?kiosk=true
-Backend:       https://queueflow-ai-backend.onrender.com
-Health:        https://queueflow-ai-backend.onrender.com/health
-Docs:          https://queueflow-ai-backend.onrender.com/docs
-```
+~~~env
+VITE_API_BASE_URL=http://127.0.0.1:8000
+~~~
 
-Current production environment variables:
+Start the development server:
 
-```text
-Frontend VITE_API_BASE_URL=https://queueflow-ai-backend.onrender.com  (committed in frontend/.env.production)
-Render CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,https://project-0ppn4.vercel.app
-Render PYTHON_VERSION=3.12.11
-```
+~~~bash
+npm run dev
+~~~
 
-The frontend backend URL is now baked into the build via the committed
-`frontend/.env.production` file (`VITE_API_BASE_URL=https://queueflow-ai-backend.onrender.com`),
-so the deployed site reaches the Render backend even when the Vercel dashboard
-has no env var set. Previously the dashboard value was empty and the site fell
-back to `http://127.0.0.1:8000`, which fails in production.
+Vite serves the application at http://127.0.0.1:5173.
 
-> **WARNING:** A `VITE_API_BASE_URL` value set in the Vercel dashboard (even an
-> empty string) OVERRIDES `frontend/.env.production`. If the deployed site is
-> calling `http://127.0.0.1:8000`, remove the empty/stale `VITE_API_BASE_URL`
-> from the Vercel project settings and redeploy.
+### 4. Open the application
 
-Before a live presentation, open the backend `/health` URL first, then open `/admin`, accept `Reset Demo Data`, and keep `/display?kiosk=true` ready in a separate tab.
+| Page | Local URL |
+| --- | --- |
+| Landing page | http://127.0.0.1:5173/ |
+| Citizen booking | http://127.0.0.1:5173/book |
+| Token lookup | http://127.0.0.1:5173/track |
+| Example token status | http://127.0.0.1:5173/token/A-021 |
+| Staff dashboard | http://127.0.0.1:5173/admin |
+| Analytics | http://127.0.0.1:5173/analytics |
+| Public display | http://127.0.0.1:5173/display |
+| Kiosk display | http://127.0.0.1:5173/display?kiosk=true |
 
-### Backend on Render
+The example token URL is illustrative; token numbers depend on the current database state.
 
-The canonical Render service is `queueflow-ai-backend`
-(https://queueflow-ai-backend.onrender.com). Two duplicate Render services,
-`QueueFlow-AI` and `queueflow-ai-api`, also exist; delete them to avoid
-confusion about which backend is live.
+## Configuration
 
-Create a Render Web Service from `https://github.com/thiva2k/QueueFlow-AI`.
+Configuration templates are provided in backend/.env.example and frontend/.env.example.
 
-Render settings:
+### Backend
 
-```text
-Root directory: backend
-Runtime: Python
-Build command: pip install -r requirements.txt
-Start command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-Health check path: /health
-```
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| CORS_ORIGINS | Comma-separated browser origins allowed to call the API. | http://localhost:5173,http://127.0.0.1:5173 |
+| QUEUEFLOW_DATABASE_URL | SQLAlchemy database connection URL. | sqlite:///./queueflow.db |
+| STAFF_API_KEY | Optional shared key required by protected staff endpoints. | Unset (demo mode) |
+| SEED_ON_START | Seed demo data when the database is empty at startup. | true |
 
-Required Render environment variable:
+For PostgreSQL, use a SQLAlchemy URL such as:
 
-```text
-CORS_ORIGINS=<Vercel frontend URL>,http://localhost:5173,http://127.0.0.1:5173
-```
+~~~env
+QUEUEFLOW_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE
+~~~
 
-`CORS_ORIGINS` must include the deployed frontend origin or the browser will
-block API calls.
+For a deployment that uses real data, set SEED_ON_START=false and use a managed database with appropriate backups and access controls.
 
-Optional backend environment variables (see `backend/.env.example`):
+### Frontend
 
-```text
-QUEUEFLOW_DATABASE_URL=sqlite:///./queueflow.db   # use a managed Postgres URL in production
-STAFF_API_KEY=<long-random-string>                # when set, staff endpoints require an X-API-Key header
-SEED_ON_START=true                                # auto-seed demo data when the DB is empty (default true)
-```
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| VITE_API_BASE_URL | Backend API base URL used by the browser app. | http://127.0.0.1:8000 |
+| VITE_STAFF_API_KEY | Optional header value sent with API requests when configured. | Unset |
 
-- **STAFF_API_KEY** — when set, all admin/counter/service-mutation endpoints
-  require an `X-API-Key: <value>` header; when unset, the API runs in open demo
-  mode (a warning is logged at startup). The frontend forwards this header when
-  built with `VITE_STAFF_API_KEY` set.
-- **SEED_ON_START** (default `true`) — auto-seeds demo data when the database is
-  empty on startup. Set to `false` for a real deployment so production data is
-  never auto-overwritten.
-- **CORS_ORIGINS** — must include the deployed frontend origin.
-
-The root `render.yaml` contains the same backend service settings and can be used as a Render Blueprint. After Render gives you the backend URL, verify:
-
-```text
-https://<your-render-service>.onrender.com/health
-```
-
-Expected response:
-
-```json
-{"status":"ok"}
-```
-
-### Frontend on Vercel
-
-Create a Vercel project from the same GitHub repository.
-
-Vercel settings:
-
-```text
-Root directory: frontend
-Install command: npm install
-Build command: npm run build
-Output directory: dist
-```
-
-Backend URL configuration:
-
-The production backend URL is committed in `frontend/.env.production`:
-
-```text
-VITE_API_BASE_URL=https://queueflow-ai-backend.onrender.com
-```
-
-This is baked into the Vite build, so you do NOT need to set
-`VITE_API_BASE_URL` in the Vercel dashboard.
-
-> **WARNING:** A `VITE_API_BASE_URL` value set in the Vercel dashboard (even an
-> empty string) OVERRIDES `frontend/.env.production`. Keep the dashboard
-> variable unset (or matching the file). An empty dashboard value silently makes
-> the deployed site fall back to `http://127.0.0.1:8000` and break.
-
-Optionally, to forward a staff API key from the frontend, set
-`VITE_STAFF_API_KEY` in the Vercel dashboard to match the backend `STAFF_API_KEY`.
-
-The frontend falls back to `http://127.0.0.1:8000` for local development when `VITE_API_BASE_URL` is not set.
-
-The `frontend/vercel.json` rewrite keeps direct links such as `/admin`, `/book`, `/display`, and `/token/{tokenNumber}` working after refresh.
-
-### Deployment Order
-
-1. Deploy the backend to Render first.
-2. Open `<Render backend URL>/health` and confirm it returns `{"status":"ok"}`.
-3. Deploy the frontend to Vercel with `VITE_API_BASE_URL` set to the Render backend URL.
-4. Copy the final Vercel frontend URL.
-5. Update Render `CORS_ORIGINS` to include the final Vercel URL plus the local origins.
-6. Redeploy or restart the Render backend after changing CORS.
-7. Run the public smoke test below.
-
-### Public Smoke Test
-
-After both services are deployed, test:
-
-1. Open `<Vercel URL>/book`.
-2. Create a citizen token.
-3. Open the generated token status page.
-4. Open `<Vercel URL>/admin`.
-5. Click `Reset Demo Data`.
-6. Click `Simulate +10 Delay`.
-7. Confirm the citizen token status page updates its Estimated Service Time and Recommended Arrival Time.
-8. Open `<Vercel URL>/display?kiosk=true`.
-9. Confirm now-serving, called counters, next tokens, average wait, and lobby message are visible.
-
-### Demo Warm-Up Checklist
-
-Before presenting:
-
-1. Open `<Render backend URL>/health` so the free-tier backend is awake.
-2. Open `<Vercel URL>/admin`.
-3. Click `Reset Demo Data`.
-4. Open `<Vercel URL>/book` and create one citizen token.
-5. Open `<Vercel URL>/display?kiosk=true`.
-6. Keep the Render backend active before the demo starts.
-
-### Production Notes / Security
-
-QueueFlow AI went through a production-hardening pass. Key points:
-
-- **Staff API-key auth** — set `STAFF_API_KEY` so admin/counter/service-mutation
-  endpoints require an `X-API-Key` header. Unset means open demo mode (warning
-  logged at startup). Citizen read/booking endpoints are never gated.
-- **PII protection** — `nic_or_phone` (national-ID / phone) is accepted and
-  stored on token creation but is never returned in any API read response,
-  preventing bulk PII exposure.
-- **Atomic token claiming** — calling the next token uses a conditional
-  `UPDATE ... WHERE status = 'waiting'`, so two counters cannot claim and
-  double-serve the same token under concurrency.
-- **SQLite WAL / busy-timeout** — SQLite connections enable WAL journaling, a
-  5s busy-timeout, and foreign-key enforcement so concurrent counters do not hit
-  `database is locked` errors.
-
-**Storage limitation:** SQLite on Render's free tier is EPHEMERAL. The disk is
-wiped on every deploy/restart, so all data is lost; `SEED_ON_START` repopulates
-the demo data automatically. This is acceptable for the demo (state is
-also recoverable with `Reset Demo Data`) but is not production persistence. The
-production path is a managed Postgres: set `QUEUEFLOW_DATABASE_URL` to the
-Postgres connection string and set `SEED_ON_START=false`.
-
-## Competition Demo Flow
-
-1. Start the backend and frontend.
-2. Open `/admin`, `/book`, and `/display` in separate tabs.
-3. In `/admin`, click `Reset Demo Data`.
-4. In `/book`, create a citizen token.
-5. Show the booking receipt with token number, estimated service time, recommended arrival time, real QR code, and Copy Link.
-6. Click `Open Status` to view `/token/{tokenNumber}`.
-7. In `/admin`, use Counter 3: `Call Next`, `Start Serving`, then `Simulate +10 Delay`.
-8. Confirm the admin Prediction Engine and citizen status page show the delay impact, for example `Arrival moved +10 min`.
-9. Confirm `/display?kiosk=true` shows now-serving/called counters, next tokens, average wait, current time, and the message `Please proceed only when your token is called.`
-
-## Prediction Engine
-
-QueueFlow AI recalculates future service estimates from:
-
-- people ahead in `waiting`, `called`, and `serving` states
-- active counter count
-- service duration defaults and completed-token averages
-- delay from currently serving tokens that exceed expected duration
-
-The recommended arrival time is calculated 15 minutes before the predicted service time, so citizens arrive based on the live queue, not a fixed appointment guess.
-
-When the demo simulates a service delay, QueueFlow AI highlights the visible prediction movement:
-
-- `Estimated service moved +10 min`
-- `Arrival moved +10 min`
-
-This is the core demo moment: judges can immediately see the citizen's arrival recommendation move later after an officer simulates a counter delay.
-
-## Citizen QR Sharing
-
-After a citizen books a token, the receipt shows a real QR code generated from the current frontend origin:
-
-```text
-http://127.0.0.1:5173/token/{tokenNumber}
-```
-
-The `Copy Link` button remains available for demos where scanning is not convenient.
-
-## UI/UX Direction
-
-The demo uses a premium civic-tech SaaS style:
-
-- deep navy/slate base with white surfaces
-- teal/cyan accents for live prediction states
-- amber only for warnings or delays
-- red only for no-show/errors
-- green only for completed/success states
-- compact cards, readable tables, restrained shadows, and clear hierarchy
-
-The intended 10-second story is simple: citizen books a token, QueueFlow predicts service time, admin simulates a delay, the citizen sees their recommended arrival move later.
+**Important:** Vite embeds VITE_* variables into the browser bundle. Anything configured with a VITE_ prefix must be treated as public and must never contain a sensitive secret. Do not rely on a key shipped to a browser as the security boundary for a real staff application. Use server-side authentication or an authenticated backend/proxy design for production staff access.
 
 ## Tests
 
-Backend:
+### Backend unit and API tests
 
-```powershell
-cd backend
-.\.venv\Scripts\Activate.ps1
+From the backend directory with the virtual environment activated:
+
+~~~bash
 python -m pytest
+~~~
+
+### Backend flow smoke test
+
+Start the backend, then run this from a second terminal:
+
+~~~bash
+cd backend
 python test_flow.py
-```
+~~~
 
-Frontend:
+The flow test exercises the health check, seeded services and counters, token creation, staff queue actions, counter pause/resume, delay simulation, and prediction recalculation.
 
-```powershell
-cd frontend
-npm.cmd run build
-npm.cmd run smoke
-npm.cmd run smoke:e2e
-```
+### Frontend build and browser smoke tests
 
-Browser smoke prerequisites: backend venv installed, frontend dependencies installed, and Chrome/Playwright available. The smoke scripts start their own backend on `8010` or `8011` and Vite on `5173`.
+From frontend:
 
-## Known Limitations
+~~~bash
+npm run build
+npm run smoke
+npm run smoke:e2e
+~~~
 
-- Demo data is synthetic.
-- No per-user login; staff endpoints use a single shared `STAFF_API_KEY` (open demo mode when unset).
-- SQLite on Render free-tier is ephemeral; production needs managed Postgres.
-- No real SMS, WhatsApp, or payment integration; citizen alerts use opt-in browser notifications only. Service-time prediction uses a lightweight on-device calibrated model, not a large external ML service.
-- Updates use polling instead of WebSockets.
-- QR codes are generated in the browser for local demo sharing.
+The browser smoke tests require the backend dependencies, frontend dependencies, and a compatible Chrome/Playwright browser installation. The end-to-end smoke flow covers citizen booking, the ticket receipt and QR link, token status updates after a simulated delay, and the public display.
 
-## Future Improvements
+## Deployment
 
-- Role-based officer login.
-- Real SMS/WhatsApp notification integrations (browser notifications ship today).
-- Department/branch configuration.
-- WebSocket updates for public display and citizen pages.
-- Production kiosk hardening for locked-down lobby devices.
+The repository is configured for a split deployment: **FastAPI on Render** and **React/Vite on Vercel**.
+
+### Backend — Render
+
+The root render.yaml contains a Render Blueprint configuration.
+
+| Setting | Value |
+| --- | --- |
+| Root directory | backend |
+| Runtime | Python |
+| Build command | pip install -r requirements.txt |
+| Start command | uvicorn app.main:app --host 0.0.0.0 --port $PORT |
+| Health check | /health |
+
+Configure CORS_ORIGINS to include the exact deployed frontend origin, without a trailing slash. Configure QUEUEFLOW_DATABASE_URL with a managed PostgreSQL connection string for persistent data.
+
+### Frontend — Vercel
+
+Create a Vercel project from this repository and use:
+
+| Setting | Value |
+| --- | --- |
+| Root directory | frontend |
+| Install command | npm install |
+| Build command | npm run build |
+| Output directory | dist |
+
+Set VITE_API_BASE_URL to the deployed backend URL when building for production. The repository currently includes a production example in frontend/.env.production.
+
+The frontend/vercel.json rewrite sends application routes back to index.html, allowing direct navigation and page refreshes on routes such as /admin, /book, and /token/{tokenNumber}.
+
+### Deployment sequence
+
+1. Deploy the backend and confirm its /health endpoint returns {"status":"ok"}.
+2. Deploy the frontend with VITE_API_BASE_URL pointing to the backend.
+3. Add the deployed frontend origin to the backend's CORS_ORIGINS.
+4. Restart or redeploy the backend after changing CORS configuration.
+5. Run the citizen booking, staff dashboard, and public display flows against the deployed services.
+
+### Hosting note
+
+The current Render Blueprint uses the free plan and does not provision persistent storage for SQLite. A SQLite database on an ephemeral filesystem can be lost when the service restarts or is redeployed. For persistent deployments, use managed PostgreSQL and configure QUEUEFLOW_DATABASE_URL.
+
+## Demo walkthrough
+
+A useful end-to-end demonstration:
+
+1. Open /admin, /book, and /display?kiosk=true in separate browser tabs.
+2. In the staff dashboard, select **Reset Demo Data** to start with a known queue.
+3. In the citizen portal, create a token and review the receipt, QR code, and status link.
+4. Open the token status page and note its estimated service and recommended arrival times.
+5. In the staff dashboard, call the next token and start serving it.
+6. Use the delay simulation on a serving token.
+7. Return to the citizen status page and observe the prediction update.
+8. Open the public display to review now-serving counters and upcoming tokens.
+
+The demo is most effective when it shows the complete feedback loop: a staff-side event changes the queue, the prediction engine recalculates, and the citizen-facing estimate reflects the new conditions.
+
+## Security and data considerations
+
+- Staff and counter mutation endpoints can be protected with STAFF_API_KEY. When the variable is unset, the backend runs in open demo mode and logs a warning.
+- Citizen-facing booking and read endpoints are not gated by the staff key.
+- The token creation request accepts a national ID or phone field, but that field is intentionally omitted from API read responses. It is still stored by the application; do not submit real personal information to a public demo.
+- The demo seed data is synthetic.
+- A shared key placed in a VITE_* frontend variable is visible to users of the built application. It is not a substitute for proper staff authentication.
+
+## Current limitations
+
+QueueFlow AI is an MVP and has the following boundaries:
+
+- No individual staff accounts, role-based access control, or multi-tenant organisation model.
+- No native SMS, WhatsApp, or payment integration.
+- Citizen notifications are opt-in browser notifications.
+- Live updates use polling rather than WebSockets.
+- The cold-start service-time model is trained on synthetic records; production accuracy requires representative operational data and evaluation.
+- SQLite on ephemeral hosting is suitable only for disposable demos, not persistent production records.
+- The application has not been represented as independently security-audited or certified for regulated environments.
+
+---
+
+<p align="center">
+  Built as a practical exploration of predictive systems, full-stack product engineering, and operational workflow design.
+</p>
